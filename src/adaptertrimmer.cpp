@@ -263,6 +263,25 @@ int AdapterTrimmer::searchAdapter(string *read, const string &adapter, double ed
         return -1;
 }
 
+static inline int editDistancePeq16(const uint16_t peq[256], const char *text, int plen) {
+    uint64_t VP = (1ULL << plen) - 1ULL;
+    uint64_t VN = 0ULL;
+    const uint64_t top = 1ULL << (plen - 1);
+    int D = plen;
+    for (int i = 0; i < plen; ++i) {
+        const uint64_t X = static_cast<uint64_t>(peq[static_cast<uint8_t>(text[i])]);
+        const uint64_t D0 = (((X & VP) + VP) ^ VP) | X | VN;
+        const uint64_t HP = VN | ~(D0 | VP);
+        const uint64_t HN = D0 & VP;
+        if (HP & top) ++D;
+        else if (HN & top) --D;
+        const uint64_t shifted_HP = (HP << 1) | 1ULL;
+        VP = (HN << 1) | ~(D0 | shifted_HP);
+        VN = D0 & shifted_HP;
+    }
+    return D;
+}
+
 int AdapterTrimmer::trimBySequenceStart(Read* r, FilterResult* fr, string& adapterseq, double edMax, int trimmingExtension) {
     const int WINDOW = 200;
     const int PATTERN_LEN = 16;
@@ -296,19 +315,48 @@ int AdapterTrimmer::trimBySequenceStart(Read* r, FilterResult* fr, string& adapt
     int mined = -1;
     // reset pos;
     int pos = -1;
+    const int maxEd = static_cast<int>(round(edMax * plen));
+    const int limitP = min(rlen - plen, WINDOW - plen);
     //from tail to front, search by partly match of edit distance
-    for(int p=0; p<rlen-plen && p<WINDOW - plen; p++) {
-        int ed = edit_distance(rdata + p, plen, adata + alen - plen, plen);
-        if(ed <= round(edMax * plen)) {
-            if(pos < 0) {
-                pos = p;
-                mined = ed;
-            } else if(ed >= mined) { // last one is best
-                //break;
+    if (plen == 0) {
+        for(int p=0; p<limitP; p++) {
+            int ed = edit_distance(rdata + p, plen, adata + alen - plen, plen);
+            if(ed <= maxEd) {
+                if(pos < 0) {
+                    pos = p;
+                    mined = ed;
+                } else if(ed >= mined) { // last one is best
+                    //break;
+                }
+                else {
+                    pos = p;
+                    mined = ed;
+                }
             }
-            else {
-                pos = p;
-                mined = ed;
+        }
+    } else if (limitP > 0) {
+        uint16_t peq[256] = {};
+        const char* pat = adata + alen - plen;
+        for (int i = 0; i < plen; ++i) {
+            peq[static_cast<uint8_t>(pat[i])] |= static_cast<uint16_t>(1U << i);
+        }
+        int hits = 0;
+        for (int i = 0; i < plen; ++i) {
+            hits += (peq[static_cast<uint8_t>(rdata[i])] != 0);
+        }
+        for (int p = 0; p < limitP; ++p) {
+            if (plen - hits <= maxEd) {
+                int ed = editDistancePeq16(peq, rdata + p, plen);
+                if (ed <= maxEd) {
+                    if (pos < 0 || ed < mined) {
+                        pos = p;
+                        mined = ed;
+                    }
+                }
+            }
+            if (p + 1 < limitP) {
+                hits -= (peq[static_cast<uint8_t>(rdata[p])] != 0);
+                hits += (peq[static_cast<uint8_t>(rdata[p + plen])] != 0);
             }
         }
     }
@@ -367,18 +415,51 @@ int AdapterTrimmer::trimBySequenceEnd(Read* r, FilterResult* fr, string& adapter
     int mined = -1;
     // reset pos;
     int pos = -1;
+    const int maxEd = static_cast<int>(round(edMax * plen));
+    const int limitP = min(rlen - plen, WINDOW - plen);
     //from tail to front
-    for(int p=0; p<rlen-plen && p<WINDOW - plen; p++) {
-        int ed = edit_distance(rdata + rlen - plen -p, plen, adata, plen);
-        if(ed <= round(edMax * plen)) {
-            if(pos < 0) {
-                pos = p;
-                mined = ed;
-            } else if(ed > mined) // last one is best
-                break;
-            else {
-                pos = p;
-                mined = ed;
+    if (plen == 0) {
+        for(int p=0; p<limitP; p++) {
+            int ed = edit_distance(rdata + rlen - plen - p, plen, adata, plen);
+            if(ed <= maxEd) {
+                if(pos < 0) {
+                    pos = p;
+                    mined = ed;
+                } else if(ed > mined) // last one is best
+                    break;
+                else {
+                    pos = p;
+                    mined = ed;
+                }
+            }
+        }
+    } else if (limitP > 0) {
+        uint16_t peq[256] = {};
+        for (int i = 0; i < plen; ++i) {
+            peq[static_cast<uint8_t>(adata[i])] |= static_cast<uint16_t>(1U << i);
+        }
+        int hits = 0;
+        for (int i = rlen - plen; i < rlen; ++i) {
+            hits += (peq[static_cast<uint8_t>(rdata[i])] != 0);
+        }
+        for (int p = 0; p < limitP; ++p) {
+            if (plen - hits <= maxEd) {
+                int ed = editDistancePeq16(peq, rdata + rlen - plen - p, plen);
+                if (ed <= maxEd) {
+                    if (pos < 0) {
+                        pos = p;
+                        mined = ed;
+                    } else if (ed > mined) { // last one is best
+                        break;
+                    } else {
+                        pos = p;
+                        mined = ed;
+                    }
+                }
+            }
+            if (p + 1 < limitP) {
+                hits -= (peq[static_cast<uint8_t>(rdata[rlen - 1 - p])] != 0);
+                hits += (peq[static_cast<uint8_t>(rdata[rlen - plen - 1 - p])] != 0);
             }
         }
     }
