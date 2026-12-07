@@ -1,11 +1,51 @@
 #include "stats.h"
+#include <algorithm>
 #include <memory.h>
+#include <stdint.h>
 #include <sstream>
 #include <cmath>
 #include "util.h"
 #include "htmlreporter.h"
 
 #define KMER_LEN 5
+
+static const int8_t kBase2Val[256] = {
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x00..0x0F
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x10..0x1F
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x20..0x2F
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x30..0x3F
+    -1, 0,-1, 2,-1,-1,-1, 3,-1,-1,-1,-1,-1,-1,-1,-1, // 0x40..0x4F: 'A'=0, 'C'=2, 'G'=3
+    -1,-1,-1,-1, 1, 1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x50..0x5F: 'T'=1, 'U'=1
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x60..0x6F
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x70..0x7F
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x80..0x8F
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0x90..0x9F
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0xA0..0xAF
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0xB0..0xBF
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0xC0..0xCF
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0xD0..0xDF
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0xE0..0xEF
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1  // 0xF0..0xFF
+};
+
+static const uint8_t kIsGC[256] = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x00..0x0F
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x10..0x1F
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x20..0x2F
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x30..0x3F
+    0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0, // 0x40..0x4F: 'C'=1, 'G'=1
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x50..0x5F
+    0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0, // 0x60..0x6F: 'c'=1, 'g'=1
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x70..0x7F
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x80..0x8F
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0x90..0x9F
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0xA0..0xAF
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0xB0..0xBF
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0xC0..0xCF
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0xD0..0xDF
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 0xE0..0xEF
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0  // 0xF0..0xFF
+};
 
 Stats::Stats(Options* opt, int guessedCycles, int bufferMargin){
     mOptions = opt;
@@ -42,27 +82,9 @@ Stats::Stats(Options* opt, int guessedCycles, int bufferMargin){
     mBufLen = guessedCycles + bufferMargin;
 
     for(int i=0; i<8; i++){
-        mQ20Bases[i] = 0;
-        mQ30Bases[i] = 0;
         mBaseContents[i] = 0;
-
-        mCycleQ30Bases[i] = new long[mBufLen];
-        memset(mCycleQ30Bases[i], 0, sizeof(long) * mBufLen);
-
-        mCycleQ20Bases[i] = new long[mBufLen];
-        memset(mCycleQ20Bases[i], 0, sizeof(long) * mBufLen);
-
-        mCycleBaseContents[i] = new long[mBufLen];
-        memset(mCycleBaseContents[i], 0, sizeof(long) * mBufLen);
-
-        mCycleBaseQual[i] = new long[mBufLen];
-        memset(mCycleBaseQual[i], 0, sizeof(long) * mBufLen);
     }
-    mCycleTotalBase = new long[mBufLen];
-    memset(mCycleTotalBase, 0, sizeof(long)*mBufLen);
-
-    mCycleTotalQual = new long[mBufLen];
-    memset(mCycleTotalQual, 0, sizeof(long)*mBufLen);
+    mCycleStats = (mBufLen > 0) ? new CycleStat[mBufLen]() : NULL;
 
     mKmerBufLen = 2<<(KMER_LEN * 2);
     mKmer = new long[mKmerBufLen];
@@ -81,65 +103,20 @@ void Stats::extendBuffer(int newBufLen){
     if(newBufLen <= mBufLen)
         return ;
 
-    long* newBuf = NULL;
-
-    for(int i=0; i<8; i++){
-        newBuf = new long[newBufLen];
-        memset(newBuf, 0, sizeof(long)*newBufLen);
-        memcpy(newBuf, mCycleQ30Bases[i], sizeof(long) * mBufLen);
-        delete mCycleQ30Bases[i];
-        mCycleQ30Bases[i] = newBuf;
-
-        newBuf = new long[newBufLen];
-        memset(newBuf, 0, sizeof(long)*newBufLen);
-        memcpy(newBuf, mCycleQ20Bases[i], sizeof(long) * mBufLen);
-        delete mCycleQ20Bases[i];
-        mCycleQ20Bases[i] = newBuf;
-
-        newBuf = new long[newBufLen];
-        memset(newBuf, 0, sizeof(long)*newBufLen);
-        memcpy(newBuf, mCycleBaseContents[i], sizeof(long) * mBufLen);
-        delete mCycleBaseContents[i];
-        mCycleBaseContents[i] = newBuf;
-
-        newBuf = new long[newBufLen];
-        memset(newBuf, 0, sizeof(long)*newBufLen);
-        memcpy(newBuf, mCycleBaseQual[i], sizeof(long) * mBufLen);
-        delete mCycleBaseQual[i];
-        mCycleBaseQual[i] = newBuf;
+    CycleStat* newBuf = new CycleStat[newBufLen];
+    if(mBufLen > 0) {
+        memcpy(newBuf, mCycleStats, sizeof(CycleStat) * mBufLen);
     }
-    newBuf = new long[newBufLen];
-    memset(newBuf, 0, sizeof(long)*newBufLen);
-    memcpy(newBuf, mCycleTotalBase, sizeof(long)*mBufLen);
-    delete mCycleTotalBase;
-    mCycleTotalBase = newBuf;
-
-    newBuf = new long[newBufLen];
-    memset(newBuf, 0, sizeof(long)*newBufLen);
-    memcpy(newBuf, mCycleTotalQual, sizeof(long)*mBufLen);
-    delete mCycleTotalQual;
-    mCycleTotalQual = newBuf;
+    memset(newBuf + mBufLen, 0, sizeof(CycleStat) * (newBufLen - mBufLen));
+    delete[] mCycleStats;
+    mCycleStats = newBuf;
 
     mBufLen = newBufLen;
 }
 
 Stats::~Stats() {
-    for(int i=0; i<8; i++){
-        delete mCycleQ30Bases[i];
-        mCycleQ30Bases[i] = NULL;
-
-        delete mCycleQ20Bases[i];
-        mCycleQ20Bases[i] = NULL;
-
-        delete mCycleBaseContents[i];
-        mCycleBaseContents[i] = NULL;
-
-        delete mCycleBaseQual[i];
-        mCycleBaseQual[i] = NULL;
-    }
-
-    delete mCycleTotalBase;
-    delete mCycleTotalQual;
+    delete[] mCycleStats;
+    mCycleStats = NULL;
 
     // delete memory of curves
     map<string, double*>::iterator iter;
@@ -158,24 +135,41 @@ void Stats::summarize(bool forced) {
 
     // first get the cycle and count total bases
     for(int c=0; c<mBufLen; c++) {
-        mBases += mCycleTotalBase[c];
-        if (mCycleTotalBase[c] == 0){
+        long cycleTotalBase = 0;
+        for(int b=0; b<8; b++) {
+            cycleTotalBase += mCycleStats[c].base[b].count;
+        }
+        mBases += cycleTotalBase;
+        if (cycleTotalBase == 0){
             mCycles = c;
             break;
         }
     }
-    if(mCycleTotalBase[mBufLen-1]>0)
-        mCycles = mBufLen;
-
-    // Q20, Q30, base content
-    for(int i=0; i<8; i++) {
-        for(int c=0; c<mCycles; c++) {
-            mQ20Bases[i] += mCycleQ20Bases[i][c];
-            mQ30Bases[i] += mCycleQ30Bases[i][c];
-            mBaseContents[i] += mCycleBaseContents[i][c];
+    if(mBufLen > 0) {
+        long lastTotalBase = 0;
+        for(int b=0; b<8; b++) {
+            lastTotalBase += mCycleStats[mBufLen-1].base[b].count;
         }
-        mQ20Total += mQ20Bases[i];
-        mQ30Total += mQ30Bases[i];
+        if(lastTotalBase > 0)
+            mCycles = mBufLen;
+    } else {
+        mCycles = 0;
+    }
+
+    // base content and per-cycle totals
+    vector<long> cycleTotalBase(mCycles, 0);
+    vector<long> cycleTotalQual(mCycles, 0);
+    for(int c=0; c<mCycles; c++) {
+        long tb = 0;
+        long tq = 0;
+        for(int i=0; i<8; i++) {
+            long cnt = mCycleStats[c].base[i].count;
+            mBaseContents[i] += cnt;
+            tb += cnt;
+            tq += mCycleStats[c].base[i].qual;
+        }
+        cycleTotalBase[c] = tb;
+        cycleTotalQual[c] = tq;
     }
 
     for(char c=40; c<127-33; c++) {
@@ -211,7 +205,7 @@ void Stats::summarize(bool forced) {
     double* meanQualCurve = new double[mCycles];
     memset(meanQualCurve, 0, sizeof(double)*mCycles);
     for(int c=0; c<mCycles; c++) {
-        meanQualCurve[c] = (double)mCycleTotalQual[c] / (double)mCycleTotalBase[c];
+        meanQualCurve[c] = (double)cycleTotalQual[c] / (double)cycleTotalBase[c];
     }
     mQualityCurves["mean"] = meanQualCurve;
 
@@ -222,17 +216,17 @@ void Stats::summarize(bool forced) {
     for(int i=0; i<5; i++) {
         char base = alphabets[i];
         // get last 3 bits
-        char b = base & 0x07;
+        int b = base & 0x07;
         double* qualCurve = new double[mCycles];
         memset(qualCurve, 0, sizeof(double)*mCycles);
         double* contentCurve = new double[mCycles];
         memset(contentCurve, 0, sizeof(double)*mCycles);
         for(int c=0; c<mCycles; c++) {
-            if(mCycleBaseContents[b][c] == 0)
+            if(mCycleStats[c].base[b].count == 0)
                 qualCurve[c] = meanQualCurve[c];
             else
-                qualCurve[c] = (double)mCycleBaseQual[b][c] / (double)mCycleBaseContents[b][c];
-            contentCurve[c] = (double)mCycleBaseContents[b][c] / (double)mCycleTotalBase[c];
+                qualCurve[c] = (double)mCycleStats[c].base[b].qual / (double)mCycleStats[c].base[b].count;
+            contentCurve[c] = (double)mCycleStats[c].base[b].count / (double)cycleTotalBase[c];
         }
         mQualityCurves[string(1, base)] = qualCurve;
         mContentCurves[string(1, base)] = contentCurve;
@@ -241,10 +235,10 @@ void Stats::summarize(bool forced) {
     // GC content curve
     double* gcContentCurve = new double[mCycles];
     memset(gcContentCurve, 0, sizeof(double)*mCycles);
-    char gBase = 'G' & 0x07;
-    char cBase = 'C' & 0x07;
+    int gBase = 'G' & 0x07;
+    int cBase = 'C' & 0x07;
     for(int c=0; c<mCycles; c++) {
-        gcContentCurve[c] = (double)(mCycleBaseContents[gBase][c] + mCycleBaseContents[cBase][c]) / (double)mCycleTotalBase[c];
+        gcContentCurve[c] = (double)(mCycleStats[c].base[gBase].count + mCycleStats[c].base[cBase].count) / (double)cycleTotalBase[c];
     }
     mContentCurves["GC"] = gcContentCurve;
 
@@ -281,102 +275,62 @@ void Stats::statRead(Read* r) {
     const char* seqstr = r->mSeq->c_str();
     const char* qualstr = r->mQuality->c_str();
 
-    int* qualHist = new int[128];
-    memset(qualHist, 0, sizeof(int)*128);
+    int qualHist[128] = {0};
 
     int kmer = 0;
-    int totalQual = 0;
+    int validRun = 0;
+    long totalQual = 0;
     int gcNum = 0;
-    bool needFullCompute = true;
     for(int i=0; i<len; i++) {
-        char base = seqstr[i];
-        char qual = qualstr[i];
+        unsigned char uBase = static_cast<unsigned char>(seqstr[i]);
+        unsigned char uQual = static_cast<unsigned char>(qualstr[i]);
         // get last 3 bits
-        char b = base & 0x07;
+        int b = uBase & 0x07;
+        int q = static_cast<int>(static_cast<signed char>(qualstr[i])) - 33;
 
-        const char q20 = '5';
-        const char q30 = '?';
+        if(uQual < 128)
+            qualHist[uQual]++;
+        else
+            totalQual += q;
 
-        mBaseQualHistogram[qual]++;
-        qualHist[qual]++;
-        totalQual += qual - 33;
+        gcNum += kIsGC[uBase];
 
-        if(base == 'G' || base == 'C' || base == 'g' || base == 'c')
-            gcNum++;
-
-        if(qual >= q30) {
-            mCycleQ30Bases[b][i]++;
-            mCycleQ20Bases[b][i]++;
-        } else if(qual >= q20) {
-            mCycleQ20Bases[b][i]++;
-        }
-
-        mCycleBaseContents[b][i]++;
-        mCycleBaseQual[b][i] += (qual-33);
-
-        mCycleTotalBase[i]++;
-        mCycleTotalQual[i] += (qual-33);
-
-        if(base == 'N'){
-            needFullCompute = true;
-            continue;
-        }
-
-        // 5 bases required for kmer computing
-        if(i<4)
-            continue;
+        BaseCycleStat& cs = mCycleStats[i].base[b];
+        cs.count++;
+        cs.qual += q;
 
         // calc 5 KMER
         // 0x3FC == 0011 1111 1100
-        if(!needFullCompute){
-            int val = base2val(base);
-            if(val < 0){
-                needFullCompute = true;
-                continue;
-            } else {
-                kmer = ((kmer<<2) & 0x3FC ) | val;
+        int val = kBase2Val[uBase];
+        if(val >= 0) {
+            kmer = ((kmer << 2) & 0x3FC) | val;
+            if(++validRun >= 5)
                 mKmer[kmer]++;
-            }
         } else {
-            bool valid = true;
-            kmer = 0;
-            for(int k=0; k<5; k++) {
-                int val = base2val(seqstr[i - 4 + k]);
-                if(val < 0) {
-                    valid = false;
-                    break;
-                }
-                kmer = ((kmer<<2) & 0x3FC ) | val;
-            }
-            if(!valid) {
-                needFullCompute = true;
-                continue;
-            } else {
-                mKmer[kmer]++;
-                needFullCompute = false;
-            }
+            validRun = 0;
         }
-
     }
 
-    //calculate the median
+    // fold qualHist into mBaseQualHistogram, accumulate totalQual, and calculate median
     if(len > 0) {
         int total = 0;
-        char median = 0;
-        int half = len>>1;
-        while(true) {
-            total += qualHist[median];
-            if(total > half)
-                break;
-            median++;
+        int median = 0;
+        bool foundMedian = false;
+        int half = len >> 1;
+        for(int q=0; q<128; q++) {
+            int cnt = qualHist[q];
+            if(cnt > 0) {
+                mBaseQualHistogram[q] += cnt;
+                totalQual += static_cast<long>(cnt) * (q - 33);
+                total += cnt;
+                if(!foundMedian && total > half) {
+                    median = q;
+                    foundMedian = true;
+                }
+            }
         }
         mMedianReadQualHistogram[median]++;
-        mMedianReadQualBases[median]+=len;
-
-        map<char, vector<int>>::iterator iter = mQualLength.find(median);
-        if(iter == mQualLength.end()) {
-            mQualLength[median] = vector<int>();
-        }
+        mMedianReadQualBases[median] += len;
         mQualLength[median].push_back(len);
     }
 
@@ -393,39 +347,50 @@ void Stats::statRead(Read* r) {
     mReadGCHistogram[gcPercent]++;
     mReadGCBases[gcPercent] += len;
 
-    delete[] qualHist;
-
     mReads++;
 }
 
 void Stats::calcLengthHistogram() {
-    for(size_t i=0; i< mLengthVec.size(); i++) {
-        int len = mLengthVec[i];
-        if(mLengthHist.count(len) > 0) {
-            mLengthHist[len] ++;
-        } else {
-            mLengthHist[len] = 1;
-        }
-    }
-
-    map<int, int>::iterator iter;
-    long totalBase = 0;
-    int readnum = 0;
+    mLengthHist.clear();
     mN50Len = 0;
     mMedianLen = 0;
-    if(!mLengthHist.empty()) {
-        mMinLen = mLengthHist.begin()->first;
-        mMaxLen = mLengthHist.rbegin()->first;
-    }
-    for(iter = mLengthHist.begin(); iter != mLengthHist.end(); iter++) {
-        totalBase += iter->first * iter->second;
-        if(mN50Len == 0 && totalBase > mLengthSum / 2)
-            mN50Len = iter->first;
-        readnum += iter->second;
-        if(mMedianLen == 0 &&readnum > mLengthVec.size() / 2) 
-            mMedianLen = iter->first;
 
-        if(mMedianLen>0 && mN50Len>0)
+    if(mLengthVec.empty()) {
+        mNeedCalcLength = false;
+        return;
+    }
+
+    std::sort(mLengthVec.begin(), mLengthVec.end());
+
+    int curLen = mLengthVec[0];
+    int curCount = 1;
+    for(size_t i = 1; i < mLengthVec.size(); i++) {
+        if(mLengthVec[i] == curLen) {
+            curCount++;
+        } else {
+            mLengthHist.push_back(make_pair(curLen, curCount));
+            curLen = mLengthVec[i];
+            curCount = 1;
+        }
+    }
+    mLengthHist.push_back(make_pair(curLen, curCount));
+
+    mMinLen = mLengthHist.front().first;
+    mMaxLen = mLengthHist.back().first;
+
+    long totalBase = 0;
+    size_t readnum = 0;
+    for(size_t i = 0; i < mLengthHist.size(); i++) {
+        int len = mLengthHist[i].first;
+        int count = mLengthHist[i].second;
+        totalBase += static_cast<long>(len) * count;
+        if(mN50Len == 0 && totalBase > mLengthSum / 2)
+            mN50Len = len;
+        readnum += static_cast<size_t>(count);
+        if(mMedianLen == 0 && readnum > mLengthVec.size() / 2)
+            mMedianLen = len;
+
+        if(mMedianLen > 0 && mN50Len > 0)
             break;
     }
 
@@ -660,10 +625,9 @@ void Stats::makeLengthBins(vector<long>& starts, vector<long>& ends, vector<long
     readCounts.assign(starts.size(), 0);
     baseCounts.assign(starts.size(), 0);
     size_t bin = 0;
-    map<int, int>::iterator iter;
-    for(iter = mLengthHist.begin(); iter != mLengthHist.end(); iter++) {
-        long len = iter->first;
-        long count = iter->second;
+    for(size_t i = 0; i < mLengthHist.size(); i++) {
+        long len = mLengthHist[i].first;
+        long count = mLengthHist[i].second;
         while(bin < ends.size() && len > ends[bin])
             bin++;
         if(bin >= ends.size())
@@ -839,14 +803,14 @@ void Stats::reporHtmlMedianQualLengthDensity(ofstream& ofs, string filteringType
 
     ofs << "<div class='subsection_title'>" + subsection + "</div>\n";
 
-    short *x = new short[mReads];
-    int *y = new int[mReads];
+    short *x = new short[mReads]();
+    int *y = new int[mReads]();
     long cur = 0;
-    map<char, vector<int>>::iterator iter;
-    for(iter = mQualLength.begin(); iter != mQualLength.end(); iter++) {
-        for(size_t l=0; l<iter->second.size(); l++) {
-            x[cur] = iter->first - 33;
-            y[cur] = iter->second[l];
+    for(int q = 0; q < 128; q++) {
+        const vector<int>& lengths = mQualLength[q];
+        for(size_t l = 0; l < lengths.size(); l++) {
+            x[cur] = static_cast<short>(q - 33);
+            y[cur] = lengths[l];
             cur++;
         }
     }
@@ -1376,18 +1340,15 @@ Stats* Stats::merge(vector<Stats*>& list) {
 
     //get the most long cycles
     int cycles = 0;
-    for(int t=0; t<list.size(); t++) {
+    for(size_t t=0; t<list.size(); t++) {
         list[t]->summarize();
         cycles = max(cycles, list[t]->getCycles());
     }
 
     Stats* s = new Stats(list[0]->mOptions, cycles, 0);
 
-    // init overrepresented seq maps
-    map<string, long>::iterator iter;
-
-    for(int t=0; t<list.size(); t++) {
-        int curCycles =  list[t]->getCycles();
+    for(size_t t=0; t<list.size(); t++) {
+        int curCycles = list[t]->getCycles();
         // merge read number
         s->mReads += list[t]->mReads;
         s->mLengthSum += list[t]->mLengthSum;
@@ -1397,19 +1358,12 @@ Stats* Stats::merge(vector<Stats*>& list) {
         s->mLengthVec.insert(s->mLengthVec.end(), list[t]->mLengthVec.begin(), list[t]->mLengthVec.end());
 
         // merge per cycle counting for different bases
-        for(int i=0; i<8; i++){
-            for(int j=0; j<cycles && j<curCycles; j++) {
-                s->mCycleQ30Bases[i][j] += list[t]->mCycleQ30Bases[i][j];
-                s->mCycleQ20Bases[i][j] += list[t]->mCycleQ20Bases[i][j];
-                s->mCycleBaseContents[i][j] += list[t]->mCycleBaseContents[i][j];
-                s->mCycleBaseQual[i][j] += list[t]->mCycleBaseQual[i][j];
+        int mergeCycles = min(cycles, curCycles);
+        for(int j=0; j<mergeCycles; j++) {
+            for(int i=0; i<8; i++) {
+                s->mCycleStats[j].base[i].count += list[t]->mCycleStats[j].base[i].count;
+                s->mCycleStats[j].base[i].qual += list[t]->mCycleStats[j].base[i].qual;
             }
-        }
-
-        // merge per cycle counting for all bases
-        for(int j=0; j<cycles && j<curCycles; j++) {
-            s->mCycleTotalBase[j] += list[t]->mCycleTotalBase[j];
-            s->mCycleTotalQual[j] += list[t]->mCycleTotalQual[j];
         }
 
         // merge kMer
@@ -1433,14 +1387,11 @@ Stats* Stats::merge(vector<Stats*>& list) {
         }
 
         // merge qual-length distribution
-        map<char, vector<int>>::iterator iter;
-        map<char, vector<int>>::iterator overallIter;
-        for(iter = list[t]->mQualLength.begin(); iter != list[t]->mQualLength.end(); iter++) {
-            overallIter = s->mQualLength.find(iter->first);
-            if(overallIter == s->mQualLength.end()) {
-                s->mQualLength[iter->first] = vector<int>();
+        for(int q=0; q<128; q++) {
+            const vector<int>& src = list[t]->mQualLength[q];
+            if(!src.empty()) {
+                s->mQualLength[q].insert(s->mQualLength[q].end(), src.begin(), src.end());
             }
-            s->mQualLength[iter->first].insert(s->mQualLength[iter->first].end(), iter->second.begin(), iter->second.end());
         }
     }
 
