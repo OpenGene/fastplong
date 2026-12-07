@@ -1,9 +1,32 @@
 #include "evaluator.h"
 #include "fastqreader.h"
+#include <cstdint>
 #include <map>
 #include <memory.h>
 #include "nucleotidetree.h"
 #include "knownadapters.h"
+
+namespace {
+// Maps uppercase A->0, T/U->1, C->2, G->3; all other bytes -> -1 (matches seq2int).
+static const int8_t kBase2Bit[256] = {
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 0..15
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 16..31
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 32..47
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 48..63
+    -1, 0,-1, 2,-1,-1,-1, 3,-1,-1,-1,-1,-1,-1,-1,-1, // 64..79  (A=65, C=67, G=71)
+    -1,-1,-1,-1, 1, 1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 80..95  (T=84, U=85)
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 96..111
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 112..127
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 128..143
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 144..159
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 160..175
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 176..191
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 192..207
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 208..223
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, // 224..239
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1  // 240..255
+};
+}  // namespace
 
 Evaluator::Evaluator(Options* opt){
     mOptions = opt;
@@ -116,8 +139,34 @@ void Evaluator::evalAdapterAndReadNum(Options* opt, long& readNum) {
     size_t bytesRead;
     size_t bytesTotal;
 
-    Read** loadedReads = new Read*[READ_LIMIT];
-    memset(loadedReads, 0, sizeof(Read*)*READ_LIMIT);
+    // we have to shift last cycle for evaluation since it is so noisy, especially for Illumina data
+    const int shiftTail = max(1, mOptions->trim.tail);
+
+    // why we add trim_tail here? since the last cycle are usually with low quality and should be trimmed
+    const double FOLD_THRESHOLD = 100.0;
+    const int keylen = 10;
+    const int size = 1 << (keylen*2);
+    const int mask = size - 1;
+
+    const bool detectStart = (opt->adapter.sequenceStart == "auto");
+    const bool detectEnd = (opt->adapter.sequenceEnd == "auto");
+
+    unsigned int* countsStart = NULL;
+    unsigned long* positionAccStart = NULL;
+    unsigned int* countsEnd = NULL;
+    unsigned long* positionAccEnd = NULL;
+    long totalStart = 0;
+    long totalEnd = 0;
+
+    if(detectStart) {
+        countsStart = new unsigned int[size]();
+        positionAccStart = new unsigned long[size]();
+    }
+    if(detectEnd) {
+        countsEnd = new unsigned int[size]();
+        positionAccEnd = new unsigned long[size]();
+    }
+
     bool reachedEOF = false;
     bool first = true;
 
@@ -132,10 +181,61 @@ void Evaluator::evalAdapterAndReadNum(Options* opt, long& readNum) {
             firstReadPos = bytesRead;
             first = false;
         }
-        int rlen = r->length();
+        const int rlen = r->length();
         bases += rlen;
-        loadedReads[records] = r;
+        const char* data = r->mSeq->data();
+
+        if(detectStart) {
+            const int endpos = min(rlen - keylen - shiftTail, 127);
+            if(endpos >= 0) {
+                const int limit = endpos + keylen;
+                int key = 0;
+                int valid = 0;
+                for(int idx = 0; idx < limit; ++idx) {
+                    const int8_t code = kBase2Bit[static_cast<uint8_t>(data[idx])];
+                    if(code < 0) {
+                        valid = 0;
+                        key = 0;
+                    } else {
+                        key = ((key << 2) | code) & mask;
+                        if(++valid >= keylen) {
+                            const int pos = idx - (keylen - 1);
+                            countsStart[key]++;
+                            positionAccStart[key] += pos;
+                            totalStart++;
+                        }
+                    }
+                }
+            }
+        }
+
+        if(detectEnd) {
+            const int endpos = rlen - keylen - shiftTail;
+            const int startpos = max(0, endpos - 128);
+            if(startpos <= endpos) {
+                const int limit = endpos + keylen;
+                int key = 0;
+                int valid = 0;
+                for(int idx = startpos; idx < limit; ++idx) {
+                    const int8_t code = kBase2Bit[static_cast<uint8_t>(data[idx])];
+                    if(code < 0) {
+                        valid = 0;
+                        key = 0;
+                    } else {
+                        key = ((key << 2) | code) & mask;
+                        if(++valid >= keylen) {
+                            const int pos = idx - (keylen - 1);
+                            countsEnd[key]++;
+                            positionAccEnd[key] += rlen - pos;
+                            totalEnd++;
+                        }
+                    }
+                }
+            }
+        }
+
         records++;
+        delete r;
     }
 
     readNum = 0;
@@ -151,55 +251,28 @@ void Evaluator::evalAdapterAndReadNum(Options* opt, long& readNum) {
 
     // we need at least 100 valid records to evaluate
     if(records < 100) {
-        for(int r=0; r<records; r++) {
-            delete loadedReads[r];
-            loadedReads[r] = nullptr;
-        }
-        delete[] loadedReads;
+        delete[] countsStart;
+        delete[] positionAccStart;
+        delete[] countsEnd;
+        delete[] positionAccEnd;
         return ;
     }
 
-    // we have to shift last cycle for evaluation since it is so noisy, especially for Illumina data
-    const int shiftTail = max(1, mOptions->trim.tail);
-
-    // why we add trim_tail here? since the last cycle are usually with low quality and should be trimmed
-    const double FOLD_THRESHOLD = 100.0;
-    const int keylen = 10;
-    int size = 1 << (keylen*2 );
-    unsigned int* counts = new unsigned int[size];
-    unsigned long* positionAcc = new unsigned long[size];
-
-    // read end adapter
-    if(opt->adapter.sequenceStart == "auto") {
+    // read start adapter
+    if(detectStart) {
         cerr << "Trying to detect adapter sequence at read start"<<endl;
-        long total = 0;
         int totalKey = 0;
-        memset(counts, 0, sizeof(unsigned int)*size);
-        memset(positionAcc, 0, sizeof(unsigned long)*size);
-        for(int i=0; i<records; i++) {
-            Read* r = loadedReads[i];
-            const char* data = r->mSeq->c_str();
-            int key = -1;
-            for(int pos = 0; pos <= r->length()-keylen-shiftTail && pos<128; pos++) {
-                key = seq2int(r->mSeq, pos, keylen, key);
-                if(key >= 0) {
-                    counts[key]++;
-                    positionAcc[key]+=pos;
-                    total++;
-                }
-            }
-        }
         for(int k=0; k<size; k++) {
-        if(counts[k] >0)
-            totalKey++;
+            if(countsStart[k] >0)
+                totalKey++;
         }
         // set AAAAAAAAAA = 0;
-        counts[0] = 0;
+        countsStart[0] = 0;
 
-        int key = getTopKey(counts, keylen);
-        long count = counts[key];
-        if(count>10 && count*totalKey > total * FOLD_THRESHOLD) {
-            string adapter = extendKeyToAdapter(key, counts, positionAcc, keylen, false);
+        int key = getTopKey(countsStart, keylen);
+        long count = (key >= 0) ? countsStart[key] : 0;
+        if(count>10 && count*totalKey > totalStart * FOLD_THRESHOLD) {
+            string adapter = extendKeyToAdapter(key, countsStart, positionAccStart, keylen, false);
             if(adapter.length() > 16){
                 cerr << "Detected: " << adapter << endl;
                 mOptions->adapter.sequenceStart = adapter;
@@ -211,38 +284,21 @@ void Evaluator::evalAdapterAndReadNum(Options* opt, long& readNum) {
         }
     }
 
-    // read start adapter
-    if(opt->adapter.sequenceEnd == "auto") {
+    // read end adapter
+    if(detectEnd) {
         cerr << "Trying to detect adapter sequence at read end"<<endl;
-        long total = 0;
         int totalKey = 0;
-        memset(counts, 0, sizeof(unsigned int)*size);
-        memset(positionAcc, 0, sizeof(unsigned long)*size);
-        for(int i=0; i<records; i++) {
-            Read* r = loadedReads[i];
-            const char* data = r->mSeq->c_str();
-            int key = -1;
-            int startpos = max(0, r->length()-keylen-shiftTail - 128);
-            for(int pos = startpos; pos <= r->length()-keylen-shiftTail; pos++) {
-                key = seq2int(r->mSeq, pos, keylen, key);
-                if(key >= 0) {
-                    counts[key]++;
-                    positionAcc[key]+=r->length() - pos;
-                    total++;
-                }
-            }
-        }
         for(int k=0; k<size; k++) {
-        if(counts[k] >0)
-            totalKey++;
+            if(countsEnd[k] >0)
+                totalKey++;
         }
         // set AAAAAAAAAA = 0;
-        counts[0] = 0;
+        countsEnd[0] = 0;
 
-        int key = getTopKey(counts, keylen);
-        long count = counts[key];
-        if(count>10 && count*totalKey > total * FOLD_THRESHOLD) {
-            string adapter = extendKeyToAdapter(key, counts, positionAcc, keylen, mOptions->isRNA, true);
+        int key = getTopKey(countsEnd, keylen);
+        long count = (key >= 0) ? countsEnd[key] : 0;
+        if(count>10 && count*totalKey > totalEnd * FOLD_THRESHOLD) {
+            string adapter = extendKeyToAdapter(key, countsEnd, positionAccEnd, keylen, mOptions->isRNA, true);
             if(adapter.length() > 16){
                 cerr << "Detected: " << adapter << endl;
                 mOptions->adapter.sequenceEnd = adapter;
@@ -254,14 +310,10 @@ void Evaluator::evalAdapterAndReadNum(Options* opt, long& readNum) {
         }
     }
 
-    delete[] counts;
-    delete[] positionAcc;
-    for(int r=0; r<records; r++) {
-        delete loadedReads[r];
-        loadedReads[r] = nullptr;
-    }
-    delete[] loadedReads;
-
+    delete[] countsStart;
+    delete[] positionAccStart;
+    delete[] countsEnd;
+    delete[] positionAccEnd;
 }
 
 int Evaluator::getTopKey(unsigned int* counts, int keylen) {
@@ -271,6 +323,8 @@ int Evaluator::getTopKey(unsigned int* counts, int keylen) {
     unsigned int topCount = 0;
     for(int k=0; k<size; k++) {
         unsigned int val = counts[k];
+        if(val <= topCount)
+            continue;
 
         // skip low complexity seq
         int atcg[4] = {0};
