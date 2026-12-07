@@ -12,6 +12,7 @@
 #include "htmlreporter.h"
 #include "adaptertrimmer.h"
 #include "polyx.h"
+#include "libdeflate.h"
 
 SingleEndProcessor::SingleEndProcessor(Options* opt){
     mOptions = opt;
@@ -493,7 +494,30 @@ bool SingleEndProcessor::processSingleEnd(ReadPack* pack, ThreadConfig* config){
     } 
 
     if(mLeftWriter) {
-        mLeftWriter->input(tid, outstr);
+        bool outCompressed = false;
+        if(mLeftWriter->isZipped() && outstr->size() >= 65536 &&
+           mLeftWriter->shouldCompressInWorker(tid)) {
+            libdeflate_compressor* comp = config->getCompressor();
+            if(comp != NULL) {
+                const size_t bound = libdeflate_gzip_compress_bound(comp, outstr->size());
+                string& scratch = config->getCompressScratch();
+                if(scratch.size() < bound) {
+                    scratch.resize(bound);
+                }
+                const size_t outsize = libdeflate_gzip_compress(
+                    comp, outstr->data(), outstr->size(), &scratch[0], bound);
+                if(outsize > 0) {
+                    string* gz = new string(scratch.data(), outsize);
+                    delete outstr;
+                    outstr = gz;
+                    outCompressed = true;
+                }
+                if(scratch.capacity() > static_cast<size_t>(mOptions->writerBufferSize)) {
+                    string().swap(scratch);
+                }
+            }
+        }
+        mLeftWriter->input(tid, outstr, outCompressed);
         outstr = NULL;
     }
     if(mFailedWriter) {

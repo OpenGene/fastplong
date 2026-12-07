@@ -1,5 +1,6 @@
 #include "threadconfig.h"
 #include "util.h"
+#include "libdeflate.h"
 
 ThreadConfig::ThreadConfig(Options* opt, int threadId, bool paired){
     mOptions = opt;
@@ -10,6 +11,7 @@ ThreadConfig::ThreadConfig(Options* opt, int threadId, bool paired){
     mPostStats1 = new Stats(mOptions);
 
     mWriter1 = NULL;
+    mCompressor = NULL;
 
     mFilterResult = new FilterResult(opt, paired);
     mCanBeStopped = false;
@@ -20,10 +22,22 @@ ThreadConfig::~ThreadConfig() {
     cleanup();
 }
 
+struct libdeflate_compressor* ThreadConfig::getCompressor() {
+    if(mCompressor == NULL) {
+        mCompressor = libdeflate_alloc_compressor(mOptions->compression);
+    }
+    return mCompressor;
+}
+
 void ThreadConfig::cleanup() {
     if(mOptions->split.enabled && mOptions->split.byFileNumber)
         writeEmptyFilesForSplitting();
     deleteWriter();
+    if(mCompressor) {
+        libdeflate_free_compressor(mCompressor);
+        mCompressor = NULL;
+    }
+    string().swap(mCompressScratch);
     if(mInputList) {
         delete mInputList;
         mInputList = NULL;
