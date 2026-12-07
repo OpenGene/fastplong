@@ -13,6 +13,8 @@
 
 using namespace std;
 
+struct libdeflate_compressor;
+
 class ThreadConfig{
 public:
     ThreadConfig(Options* opt, int threadId, bool paired = false);
@@ -39,6 +41,9 @@ public:
     void setInputList(SingleProducerSingleConsumerList<ReadPack*>* list);
     SingleProducerSingleConsumerList<ReadPack*>* getInput(){return mInputList;}
 
+    struct libdeflate_compressor* getCompressor();
+    string& getCompressScratch() { return mCompressScratch; }
+
 private:
     void deleteWriter();
     void writeEmptyFilesForSplitting();
@@ -50,6 +55,8 @@ private:
     Options* mOptions;
     FilterResult* mFilterResult;
     SingleProducerSingleConsumerList<ReadPack*>* mInputList;
+    struct libdeflate_compressor* mCompressor;
+    string mCompressScratch;
 
     // for spliting output
     int mThreadId;
