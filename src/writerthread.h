@@ -13,6 +13,11 @@
 
 using namespace std;
 
+struct WriteChunk {
+    string* data;
+    bool compressed;
+};
+
 class WriterThread{
 public:
     WriterThread(Options* opt, string filename, bool isSTDOUT = false);
@@ -25,9 +30,14 @@ public:
 
     bool isCompleted();
     void output();
-    void input(int tid, string* data);
+    void input(int tid, string* data, bool compressed = false);
     bool setInputCompleted();
 
+    bool isZipped() const { return mWriter1 != NULL && mWriter1->isZipped(); }
+    bool shouldCompressInWorker(int tid) const {
+        return mWorkerCompress.load(std::memory_order_relaxed) &&
+               mPerThreadPending[tid].load(std::memory_order_relaxed) >= 4;
+    }
     long bufferLength() {return mBufferLength;};
     string getFilename() {return mFilename;}
 
@@ -42,7 +52,12 @@ private:
     // for spliting output
     bool mInputCompleted;
     atomic_long mBufferLength;
-    SingleProducerSingleConsumerList<string*>** mBufferLists;
+    atomic_long mUncompressedBytes;
+    atomic_bool mWorkerCompress;
+    long mLowWaterBytes;
+    long mHighWaterBytes;
+    atomic_long* mPerThreadPending;
+    SingleProducerSingleConsumerList<WriteChunk>** mBufferLists;
     int mWorkingBufferList;
 };
 

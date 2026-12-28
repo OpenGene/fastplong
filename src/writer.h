@@ -40,10 +40,11 @@ class Writer{
 public:
 	Writer(Options* opt, string filename, int compression, bool isSTDOUT = false);
 	~Writer();
-	bool isZipped();
+	bool isZipped() const;
 	bool writeString(const string& str);
 	bool writeString(string* str);
 	bool write(const char* strdata, size_t size);
+	bool writeRaw(const char* strdata, size_t size);
 	void flush();
 	string filename();
 
@@ -66,6 +67,8 @@ private:
 	char* mBuffer;
 	size_t mBufDataLen;
 	size_t mBufSize;
+	char* mCompressBuf;
+	size_t mCompressBufSize;
 	Options* mOptions;
 	bool mSTDOUT;
 };

@@ -30,10 +30,13 @@ Writer::Writer(Options* opt, string filename, int compression, bool isSTDOUT){
 	mCompression = compression;
 	mFilename = filename;
 	mCompressor = NULL;
+	mFP = NULL;
 	mZipped = false;
 	haveToClose = true;
 	mBuffer = NULL;
 	mBufDataLen = 0;
+	mCompressBuf = NULL;
+	mCompressBufSize = 0;
 	mOptions = opt;
 	mBufSize = mOptions->writerBufferSize;
 	mSTDOUT = isSTDOUT;
@@ -96,6 +99,8 @@ bool Writer::writeString(string* str) {
 }
 
 bool Writer::write(const char* strdata, size_t size) {
+	if(size == 0)
+		return true;
 	if(size + mBufDataLen > mBufSize)
 		flush();
 	if(size > mBufSize)
@@ -107,13 +112,44 @@ bool Writer::write(const char* strdata, size_t size) {
 	return true;
 }
 
+bool Writer::writeRaw(const char* strdata, size_t size) {
+	if(size == 0)
+		return true;
+	flush();
+	if(mFP == NULL)
+		return false;
+	return fwrite(strdata, 1, size, mFP) == size;
+}
+
 bool Writer::writeInternal(const char* strdata, size_t size) {
-	size_t written;
 	bool status;
 	
 	if(mZipped){
-		size_t bound = libdeflate_gzip_compress_bound(mCompressor, size);
-		void* out = malloc(bound);
+		const size_t bound = libdeflate_gzip_compress_bound(mCompressor, size);
+		const size_t maxPersist = libdeflate_gzip_compress_bound(mCompressor, mBufSize);
+		void* out = NULL;
+		bool transient = false;
+		if(bound <= maxPersist) {
+			if(bound > mCompressBufSize) {
+				if(mCompressBuf) {
+					free(mCompressBuf);
+					mCompressBuf = NULL;
+					mCompressBufSize = 0;
+				}
+				mCompressBuf = (char*) malloc(bound);
+				if(mCompressBuf == NULL) {
+					error_exit("Failed to allocate compress buffer with size: " + to_string(bound));
+				}
+				mCompressBufSize = bound;
+			}
+			out = mCompressBuf;
+		} else {
+			out = malloc(bound);
+			if(out == NULL) {
+				error_exit("Failed to allocate compress buffer with size: " + to_string(bound));
+			}
+			transient = true;
+		}
 		size_t outsize = libdeflate_gzip_compress(mCompressor, strdata, size, out, bound);
 		if(outsize == 0)
 			status = false;
@@ -123,7 +159,8 @@ bool Writer::writeInternal(const char* strdata, size_t size) {
 			//mOutStream->write((char*)out, outsize);
 			//status = !mOutStream->fail();
 		}
-		free(out);
+		if(transient)
+			free(out);
 	}
 	else{
 		size_t ret = fwrite(strdata, 1, size, mFP );
@@ -139,6 +176,11 @@ void Writer::close(){
 			mCompressor = NULL;
 		}
 	}
+	if(mCompressBuf) {
+		free(mCompressBuf);
+		mCompressBuf = NULL;
+		mCompressBufSize = 0;
+	}
 	if(mBuffer) {
 		free(mBuffer);
 		mBuffer = NULL;
@@ -149,6 +191,6 @@ void Writer::close(){
 	}
 }
 
-bool Writer::isZipped(){
+bool Writer::isZipped() const{
 	return mZipped;
 }
