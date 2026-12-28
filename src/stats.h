@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+#include <utility>
 #include <vector>
 #include <map>
 #include "read.h"
@@ -74,12 +75,14 @@ private:
     'U' % 8 = 5
     'N' % 8 = 6
     */
-    long *mCycleQ30Bases[8];
-    long *mCycleQ20Bases[8];
-    long *mCycleBaseContents[8];
-    long *mCycleBaseQual[8];
-    long *mCycleTotalBase;
-    long *mCycleTotalQual;
+    struct BaseCycleStat {
+        long count;
+        long qual;
+    };
+    struct CycleStat {
+        BaseCycleStat base[8];
+    };
+    CycleStat* mCycleStats;
     long *mKmer;
     long mBaseQualHistogram[128];
     long mMedianReadQualHistogram[128];
@@ -95,13 +98,11 @@ private:
     map<string, long*> mOverRepSeqDist;
 
     //qual-length distribution
-    map<char, vector<int>> mQualLength;
+    vector<int> mQualLength[128];
 
     int mCycles;
     int mBufLen;
     long mBases;
-    long mQ20Bases[8];
-    long mQ30Bases[8];
     long mBaseContents[8];
     long mQ5Total;
     long mQ7Total;
@@ -120,7 +121,7 @@ private:
     int mMaxLen;
     int mMedianLen;
     int mN50Len;
-    map<int, int> mLengthHist;
+    vector<pair<int, int>> mLengthHist;
     bool mNeedCalcLength;
 };
 
