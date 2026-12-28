@@ -26,10 +26,49 @@ SOFTWARE.
 #include "util.h"
 #include <string.h>
 #include <cassert>
+#include <cstdint>
+#include "hwy/highway.h"
 
 #define FQ_BUF_SIZE (1<<23)
 #define IGZIP_IN_BUF_SIZE (1<<22)
 #define GZIP_HEADER_BYTES_REQ (1<<16)
+
+static inline int findLineBreak(const char* buf, int start, int len) {
+	if (start >= len)
+		return start;
+	namespace hn = hwy::HWY_NAMESPACE;
+	const hn::CappedTag<uint8_t, 64> d;
+	const int kLanes = static_cast<int>(hn::Lanes(d));
+	const auto v_nl = hn::Set(d, static_cast<uint8_t>('\n'));
+	const auto v_cr = hn::Set(d, static_cast<uint8_t>('\r'));
+	const uint8_t* ptr = reinterpret_cast<const uint8_t*>(buf);
+	int pos = start;
+	while (pos + 2 * kLanes <= len) {
+		const auto v0 = hn::LoadU(d, ptr + pos);
+		const auto v1 = hn::LoadU(d, ptr + pos + kLanes);
+		const auto m0 = hn::Or(hn::Eq(v0, v_nl), hn::Eq(v0, v_cr));
+		const auto m1 = hn::Or(hn::Eq(v1, v_nl), hn::Eq(v1, v_cr));
+		if (!hn::AllFalse(d, hn::Or(m0, m1))) {
+			if (!hn::AllFalse(d, m0))
+				return pos + static_cast<int>(hn::FindFirstTrue(d, m0));
+			return pos + kLanes + static_cast<int>(hn::FindFirstTrue(d, m1));
+		}
+		pos += 2 * kLanes;
+	}
+	while (pos + kLanes <= len) {
+		const auto v0 = hn::LoadU(d, ptr + pos);
+		const auto m0 = hn::Or(hn::Eq(v0, v_nl), hn::Eq(v0, v_cr));
+		if (!hn::AllFalse(d, m0))
+			return pos + static_cast<int>(hn::FindFirstTrue(d, m0));
+		pos += kLanes;
+	}
+	while (pos < len) {
+		if (buf[pos] == '\r' || buf[pos] == '\n')
+			return pos;
+		pos++;
+	}
+	return pos;
+}
 
 FastqReader::FastqReader(string filename, bool hasQuality, bool phred64){
 	mFilename = filename;
@@ -101,11 +140,17 @@ void FastqReader::readToBufIgzip(){
 	if(mGzipState.block_state == ISAL_BLOCK_FINISH) {
 		// a new block begins
 		if(!eof() || mGzipState.avail_in > 0) {
+			bool hasNextMember = true;
 			if (mGzipState.avail_in == 0) {
-				isal_inflate_reset(&mGzipState);
-				mGzipState.next_in = mGzipInputBuffer;
-				mGzipState.avail_in = fread(mGzipState.next_in, 1, mGzipInputBufferSize, mFile);
-				mGzipInputUsedBytes += mGzipState.avail_in;
+				size_t nread = fread(mGzipInputBuffer, 1, mGzipInputBufferSize, mFile);
+				if (nread == 0) {
+					hasNextMember = false;
+				} else {
+					isal_inflate_reset(&mGzipState);
+					mGzipState.next_in = mGzipInputBuffer;
+					mGzipState.avail_in = nread;
+					mGzipInputUsedBytes += nread;
+				}
 			} else if (mGzipState.avail_in >= GZIP_HEADER_BYTES_REQ){
 				unsigned char* old_next_in = mGzipState.next_in;
 				size_t old_avail_in = mGzipState.avail_in;
@@ -124,9 +169,11 @@ void FastqReader::readToBufIgzip(){
 				mGzipState.next_in = mGzipInputBuffer;
 				mGzipState.avail_in = old_avail_in + added;
 			}
-			int ret = isal_read_gzip_header(&mGzipState, &mGzipHeader);
-			if (ret != ISAL_DECOMP_OK) {
-				error_exit("igzip: invalid gzip header found");
+			if (hasNextMember) {
+				int ret = isal_read_gzip_header(&mGzipState, &mGzipHeader);
+				if (ret != ISAL_DECOMP_OK) {
+					error_exit("igzip: invalid gzip header found");
+				}
 			}
 		}
 	}
@@ -220,14 +267,7 @@ void FastqReader::getLine(string* line){
 	int copied = 0;
 
 	int start = mBufUsedLen;
-	int end = start;
-
-	while(end < mBufDataLen) {
-		if(mFastqBuf[end] != '\r' && mFastqBuf[end] != '\n')
-			end++;
-		else
-			break;
-	}
+	int end = findLineBreak(mFastqBuf, start, mBufDataLen);
 
 	// this line well contained in this buf, or this is the last buf
 	if(end < mBufDataLen || bufferFinished()) {
@@ -258,12 +298,7 @@ void FastqReader::getLine(string* line){
 				start++;
 			end = start;
 		}
-		while(end < mBufDataLen) {
-			if(mFastqBuf[end] != '\r' && mFastqBuf[end] != '\n')
-				end++;
-			else
-				break;
-		}
+		end = findLineBreak(mFastqBuf, start, mBufDataLen);
 		// this line well contained in this buf
 		if(end < mBufDataLen || bufferFinished()) {
 			int len = end - start;
@@ -311,13 +346,26 @@ Read* FastqReader::read(){
 		quality = new string();
 	}
 
+	auto releaseRead = [&]() {
+		if(readInPool) {
+			delete readInPool;
+		} else {
+			delete name;
+			delete sequence;
+			delete strand;
+			delete quality;
+		}
+	};
+
 	getLine(name);
 	// name should start with @
 	while((name->empty() && !(mBufUsedLen >= mBufDataLen && bufferFinished())) || (!name->empty() && (*name)[0]!='@')){
 		getLine(name);
 	}
-	if(name->empty())
+	if(name->empty()) {
+		releaseRead();
 		return NULL;
+	}
 
 	getLine(sequence);
 	getLine(strand);
@@ -327,6 +375,7 @@ Read* FastqReader::read(){
 		cerr << *name << endl;
 		cerr << "Expected '+', got " << *strand << endl;
 		cerr << "Your FASTQ may be invalid, please check the tail of your FASTQ file" << endl;
+		releaseRead();
 		return NULL;
 	}
 
@@ -337,6 +386,7 @@ Read* FastqReader::read(){
 		cerr << *strand << endl;
 		cerr << *quality << endl;
 		cerr << "Your FASTQ may be invalid, please check the tail of your FASTQ file" << endl;
+		releaseRead();
 		return NULL;
 	}
 
