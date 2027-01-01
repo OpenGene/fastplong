@@ -7,6 +7,20 @@ JsonReporter::JsonReporter(Options* opt){
 JsonReporter::~JsonReporter(){
 }
 
+static void writeCommand(ostream& ofs, const string& value) {
+    static const char hex[] = "0123456789abcdef";
+    ofs << "\t\"command\": \"";
+    for(unsigned char c : value) {
+        if(c == '"' || c == '\\')
+            ofs << '\\' << c;
+        else if(c < 0x20)
+            ofs << "\\u00" << hex[c >> 4] << hex[c & 0xf];
+        else
+            ofs << c;
+    }
+    ofs << "\"" << endl;
+}
+
 extern string command;
 void JsonReporter::report(FilterResult* result, Stats* preStats1, Stats* postStats1) {
     ofstream ofs;
@@ -25,7 +39,7 @@ void JsonReporter::report(FilterResult* result, Stats* preStats1, Stats* postSta
             ofs << endl;
         }
         ofs << "\t" << "}," << endl;
-        ofs << "\t\"command\": " << "\"" << command << "\"" << endl;
+        writeCommand(ofs, command);
         ofs << "}";
         return;
     }
@@ -141,7 +155,7 @@ void JsonReporter::report(FilterResult* result, Stats* preStats1, Stats* postSta
         ofs << "," << endl;
     }
 
-    ofs << "\t\"command\": " << "\"" << command << "\"" << endl;
+    writeCommand(ofs, command);
 
     ofs << "}";
 }
