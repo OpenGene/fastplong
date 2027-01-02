@@ -32,6 +32,7 @@ Writer::Writer(Options* opt, string filename, int compression, bool isSTDOUT){
 	mCompressor = NULL;
 	mFP = NULL;
 	mZipped = false;
+	mHasInput = false;
 	haveToClose = true;
 	mBuffer = NULL;
 	mBufDataLen = 0;
@@ -101,6 +102,7 @@ bool Writer::writeString(string* str) {
 bool Writer::write(const char* strdata, size_t size) {
 	if(size == 0)
 		return true;
+	mHasInput = true;
 	if(size + mBufDataLen > mBufSize)
 		flush();
 	if(size > mBufSize)
@@ -115,6 +117,7 @@ bool Writer::write(const char* strdata, size_t size) {
 bool Writer::writeRaw(const char* strdata, size_t size) {
 	if(size == 0)
 		return true;
+	mHasInput = true;
 	flush();
 	if(mFP == NULL)
 		return false;
@@ -171,6 +174,9 @@ bool Writer::writeInternal(const char* strdata, size_t size) {
 
 void Writer::close(){
 	if (mZipped){
+		// Emit one empty member only if neither input path supplied data.
+		if (!mHasInput)
+			writeInternal("", 0);
 		if (mCompressor){
 			libdeflate_free_compressor(mCompressor);
 			mCompressor = NULL;

@@ -62,6 +62,7 @@ private:
 	//ofstream* mOutStream;
 	FILE* mFP;
 	bool mZipped;
+	bool mHasInput;
 	int mCompression;
 	bool haveToClose;
 	char* mBuffer;
